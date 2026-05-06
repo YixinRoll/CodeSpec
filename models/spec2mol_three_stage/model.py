@@ -233,6 +233,7 @@ class SpecToMolStage3Translator(nn.Module):
         num_layers: int = 4,
         num_heads: int = 8,
         dropout: float = 0.1,
+        cross_attn_temperature: float = 1.0,
         max_position_embeddings: int = 512,
         special_tokens: TranslatorSpecialTokens = TranslatorSpecialTokens(),
     ) -> None:
@@ -278,6 +279,21 @@ class SpecToMolStage3Translator(nn.Module):
                 forced_eos_token_id=special_tokens.eos_id,
             )
         )
+
+        self._cross_attn_base_scalings = [
+            float(layer.encoder_attn.scaling) for layer in self.translator.model.decoder.layers
+        ]
+        self.cross_attn_temperature = 1.0
+        self.set_cross_attn_temperature(float(cross_attn_temperature))
+
+    def set_cross_attn_temperature(self, temperature: float) -> None:
+        temp = float(temperature)
+        if temp <= 0.0:
+            raise ValueError(f"cross_attn_temperature must be > 0, got {temp}")
+
+        self.cross_attn_temperature = temp
+        for layer, base_scaling in zip(self.translator.model.decoder.layers, self._cross_attn_base_scalings):
+            layer.encoder_attn.scaling = float(base_scaling / temp)
 
     def set_stage2_trainable(self, trainable: bool) -> None:
         for p in self.spectra_vqvae.parameters():

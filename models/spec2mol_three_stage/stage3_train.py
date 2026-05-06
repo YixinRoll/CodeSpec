@@ -111,6 +111,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tl_layers", type=int, default=8) # 12
     parser.add_argument("--tl_heads", type=int, default=8) # 14
     parser.add_argument("--tl_dropout", type=float, default=0.1)
+    parser.add_argument(
+        "--cross_attn_temperature",
+        type=float,
+        default=1.0,
+        help="Softmax temperature for decoder cross-attention. 1.0 keeps default attention scaling.",
+    )
     parser.add_argument("--num_beams", type=int, default=8)
     parser.add_argument(
         "--encoder_input_mode",
@@ -391,10 +397,6 @@ def build_or_load_stage3_data(
     mean = np.asarray(stage2_ckpt["meta"]["spec_mean"], dtype=np.float32).reshape(-1)
     std = np.asarray(stage2_ckpt["meta"]["spec_std"], dtype=np.float32).reshape(-1)
     spectra_preprocess = str(stage2_ckpt["meta"]["spectra_preprocess"])
-    if spectra_preprocess != "log1p_only":
-        raise ValueError(
-            f"This stage3 script only supports stage2 checkpoints with spectra_preprocess=log1p_only, got {spectra_preprocess}."
-        )
 
     dataset = Stage2Dataset(
         spectra_list=spectra_list,
@@ -432,6 +434,7 @@ def canonicalize_smiles(smiles: str) -> str | None:
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
+    Chem.RemoveStereochemistry(mol)
     return Chem.MolToSmiles(mol, canonical=True)
 
 
@@ -732,6 +735,7 @@ def main() -> None:
         num_layers=args.tl_layers,
         num_heads=args.tl_heads,
         dropout=args.tl_dropout,
+        cross_attn_temperature=args.cross_attn_temperature,
         special_tokens=special,
     ).to(device)
 
@@ -855,6 +859,7 @@ def main() -> None:
                 "special_tokens": special.__dict__,
                 "stage2_ckpt": args.stage2_ckpt,
                 "encoder_input_mode": args.encoder_input_mode,
+                "cross_attn_temperature": float(args.cross_attn_temperature),
                 "seed": resolved_seed,
                 "train_ratio": resolved_train_ratio,
                 "val_ratio": resolved_val_ratio,

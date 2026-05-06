@@ -511,9 +511,6 @@ def main() -> None:
         spectra_list=spectra_list,
     )
 
-    if str(args.spectra_preprocess) != "log1p_only":
-        raise ValueError("This codepath only supports --spectra_preprocess log1p_only.")
-
     dataset = Stage2SpectraDataset(
         spectra_list=spectra_list,
         mean=mean,

@@ -14,7 +14,7 @@ SUPPORTED_SPECTRA_PREPROCESS = (
 
 def _apply_preprocess_transform(x: np.ndarray, mode: str) -> np.ndarray:
     if mode == "log1p_only":
-        return np.log1p(np.clip(x, a_min=0.0, a_max=None))
+        return np.log1p(x)
     raise ValueError(
         f"Unsupported spectra_preprocess={mode}. Supported choices: {list(SUPPORTED_SPECTRA_PREPROCESS)}"
     )
