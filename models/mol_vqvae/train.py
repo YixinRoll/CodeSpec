@@ -1,3 +1,5 @@
+# Paper Section 3.2: Stage 1 - Molecular Graph Tokenization.
+# The staged training schedule is described in Paper Section 3.5.
 from __future__ import annotations
 
 import argparse

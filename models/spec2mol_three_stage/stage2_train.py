@@ -1,3 +1,5 @@
+# Paper Section 3.3: Stage 2 - Spectrum Tokenization.
+# The staged training schedule is described in Paper Section 3.5.
 from __future__ import annotations
 
 import argparse

@@ -1,3 +1,4 @@
+# Paper Sections 3.4-3.5: Stage 3 - Cross-Codebook Translation and staged training.
 from __future__ import annotations
 
 import argparse

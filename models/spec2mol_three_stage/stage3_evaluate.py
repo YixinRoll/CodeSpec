@@ -1,3 +1,4 @@
+# Paper Section 3.5: Stage 3 inference and evaluation.
 from __future__ import annotations
 
 import argparse
