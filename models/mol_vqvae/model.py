@@ -91,15 +91,13 @@ class MolGraphVQVAE(nn.Module):
             channel_last=True,
         )
 
-        self.position_base = 10.0
-        self.position_max_len = 32
-        self.register_buffer(
-            "position_encoding",
-            self._build_cosine_position_encoding(
-                max_len=self.position_max_len,
-                dim=d_model,
-                base=self.position_base,
-            ),
+        self.position = nn.Embedding(max_num_nodes, d_model)
+        self.decoder_gru = nn.GRU(
+            input_size=d_model,
+            hidden_size=d_model,
+            num_layers=gru_layers,
+            dropout=dropout if gru_layers > 1 else 0.0,
+            batch_first=True,
         )
         self.decoder_blocks = nn.ModuleList(
             [DenseGraphBlock(dim=d_model, dropout=dropout, use_edge=False) for _ in range(num_decoder_layers)]
@@ -112,13 +110,6 @@ class MolGraphVQVAE(nn.Module):
             nn.GELU(),
             nn.Linear(d_model, num_bond_types),
         )
-
-    @staticmethod
-    def _build_cosine_position_encoding(max_len: int, dim: int, base: float) -> torch.Tensor:
-        position = torch.arange(max_len, dtype=torch.float32).unsqueeze(1)
-        dim_ids = torch.arange(dim, dtype=torch.float32).unsqueeze(0)
-        denom = torch.pow(base, (2.0 * torch.floor(dim_ids / 2.0)) / dim)
-        return torch.cos(position / denom)
 
     def _make_edge_embeddings(self, bond_feat: torch.Tensor, edge_exists: torch.Tensor) -> torch.Tensor:
         bsz, n_nodes, _, _ = bond_feat.shape
@@ -149,14 +140,11 @@ class MolGraphVQVAE(nn.Module):
 
         z_q, vq_indices, vq_loss = self.vq(z_e, mask=atom_mask)
 
-        if n_nodes > self.position_max_len:
-            raise ValueError(
-                f"n_nodes ({n_nodes}) exceeds cosine position max length ({self.position_max_len})."
-            )
-
-        pos = self.position_encoding[:n_nodes].unsqueeze(0).to(device=atom_feat.device, dtype=z_q.dtype)
-        dec = z_q + pos
+        pos_ids = torch.arange(n_nodes, device=atom_feat.device).unsqueeze(0).expand(bsz, -1)
+        dec = z_q + self.position(pos_ids)
         dec = dec.masked_fill(~atom_mask.unsqueeze(-1), 0.0)
+
+        dec, _ = self.decoder_gru(dec)
 
         full_adj_mask = atom_mask.unsqueeze(1) & atom_mask.unsqueeze(2)
         eye = torch.eye(n_nodes, device=atom_feat.device, dtype=torch.bool).unsqueeze(0)

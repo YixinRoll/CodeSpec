@@ -7,6 +7,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import BartConfig, BartForConditionalGeneration
+from transformers.modeling_outputs import BaseModelOutput
 
 from models.vector_quantize_pytorch import VectorQuantize
 
@@ -319,22 +320,113 @@ class SpecToMolStage3Translator(nn.Module):
 
         return inputs_embeds, enc_mask
 
-    def forward(self, spectra: torch.Tensor, labels: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def encode_spectra(self, spectra: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         inputs_embeds, enc_mask = self._build_encoder_inputs(spectra)
-
         enc_outputs = self.translator.model.encoder(
             inputs_embeds=inputs_embeds,
             attention_mask=enc_mask,
             return_dict=True,
         )
+        return enc_outputs.last_hidden_state, enc_mask
+
+    def forward(self, spectra: torch.Tensor, labels: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        encoder_hidden_states, enc_mask = self.encode_spectra(spectra)
 
         out = self.translator(
-            encoder_outputs=enc_outputs,
+            encoder_outputs=BaseModelOutput(last_hidden_state=encoder_hidden_states),
             attention_mask=enc_mask,
             labels=labels,
             return_dict=True,
         )
         return out.loss, out.logits
+
+    def generate_from_encoder(
+        self,
+        encoder_hidden_states: torch.Tensor,
+        attention_mask: torch.Tensor,
+        max_length: int,
+        num_beams: int = 5,
+        num_return_sequences: int = 1,
+        decode_strategy: Literal["beam", "sampling", "hybrid", "beam_sampling"] = "beam",
+        sampling_temperature: float = 0.8,
+        sampling_top_p: float = 0.9,
+        sampling_top_k: int = 50,
+    ) -> torch.Tensor:
+        def fresh_encoder_outputs() -> BaseModelOutput:
+            # Hugging Face generation expands encoder_outputs in place.
+            return BaseModelOutput(last_hidden_state=encoder_hidden_states)
+
+        if decode_strategy == "beam":
+            return self.translator.generate(
+                encoder_outputs=fresh_encoder_outputs(),
+                attention_mask=attention_mask,
+                max_length=max_length,
+                num_beams=num_beams,
+                num_return_sequences=num_return_sequences,
+            )
+        if decode_strategy not in ("sampling", "hybrid", "beam_sampling"):
+            raise ValueError(f"Unsupported decode_strategy={decode_strategy!r}")
+        if num_return_sequences < 1:
+            raise ValueError(f"num_return_sequences must be >= 1, got {num_return_sequences}")
+        if sampling_temperature <= 0.0:
+            raise ValueError(f"sampling_temperature must be > 0, got {sampling_temperature}")
+        if not 0.0 < sampling_top_p <= 1.0:
+            raise ValueError(f"sampling_top_p must be in (0, 1], got {sampling_top_p}")
+        if sampling_top_k < 0:
+            raise ValueError(f"sampling_top_k must be >= 0, got {sampling_top_k}")
+
+        if decode_strategy == "sampling":
+            return self.translator.generate(
+                encoder_outputs=fresh_encoder_outputs(),
+                attention_mask=attention_mask,
+                max_length=max_length,
+                num_beams=1,
+                num_return_sequences=num_return_sequences,
+                do_sample=True,
+                temperature=float(sampling_temperature),
+                top_p=float(sampling_top_p),
+                top_k=int(sampling_top_k),
+            )
+
+        first_num_beams = 1 if decode_strategy == "hybrid" else int(num_beams)
+        deterministic_first = self.translator.generate(
+            encoder_outputs=fresh_encoder_outputs(),
+            attention_mask=attention_mask,
+            max_length=max_length,
+            num_beams=first_num_beams,
+            num_return_sequences=1,
+            do_sample=False,
+        )
+        if num_return_sequences == 1:
+            return deterministic_first
+
+        sampled = self.translator.generate(
+            encoder_outputs=fresh_encoder_outputs(),
+            attention_mask=attention_mask,
+            max_length=max_length,
+            num_beams=1,
+            num_return_sequences=num_return_sequences - 1,
+            do_sample=True,
+            temperature=float(sampling_temperature),
+            top_p=float(sampling_top_p),
+            top_k=int(sampling_top_k),
+        )
+
+        combined_length = max(deterministic_first.shape[1], sampled.shape[1])
+        pad_id = int(self.translator.config.pad_token_id)
+        if deterministic_first.shape[1] < combined_length:
+            deterministic_first = F.pad(
+                deterministic_first,
+                (0, combined_length - deterministic_first.shape[1]),
+                value=pad_id,
+            )
+        if sampled.shape[1] < combined_length:
+            sampled = F.pad(sampled, (0, combined_length - sampled.shape[1]), value=pad_id)
+
+        batch_size = encoder_hidden_states.shape[0]
+        sampled = sampled.reshape(batch_size, num_return_sequences - 1, combined_length)
+        combined = torch.cat([deterministic_first.unsqueeze(1), sampled], dim=1)
+        return combined.reshape(batch_size * num_return_sequences, combined_length)
 
     def generate(
         self,
@@ -342,21 +434,22 @@ class SpecToMolStage3Translator(nn.Module):
         max_length: int,
         num_beams: int = 5,
         num_return_sequences: int = 1,
+        decode_strategy: Literal["beam", "sampling", "hybrid", "beam_sampling"] = "beam",
+        sampling_temperature: float = 0.8,
+        sampling_top_p: float = 0.9,
+        sampling_top_k: int = 50,
     ) -> torch.Tensor:
-        inputs_embeds, enc_mask = self._build_encoder_inputs(spectra)
-
-        enc_outputs = self.translator.model.encoder(
-            inputs_embeds=inputs_embeds,
-            attention_mask=enc_mask,
-            return_dict=True,
-        )
-
-        return self.translator.generate(
-            encoder_outputs=enc_outputs,
+        encoder_hidden_states, enc_mask = self.encode_spectra(spectra)
+        return self.generate_from_encoder(
+            encoder_hidden_states=encoder_hidden_states,
             attention_mask=enc_mask,
             max_length=max_length,
             num_beams=num_beams,
             num_return_sequences=num_return_sequences,
+            decode_strategy=decode_strategy,
+            sampling_temperature=sampling_temperature,
+            sampling_top_p=sampling_top_p,
+            sampling_top_k=sampling_top_k,
         )
 
 
